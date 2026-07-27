@@ -189,6 +189,10 @@ typedef struct policy_run_config_t {
     /* overrides default_lru_sort_order */
     sort_order_t        lru_sort_order;
 
+    /** resume split DB requests using the ENTRIES primary key.
+     * Incompatible with lru_sort_attr. */
+    bool                db_primary_key_cursor;
+
     /** if specified, overrides default_action from the policy descriptor.
      * Can then be overriden by rules. */
     policy_action_t     action;

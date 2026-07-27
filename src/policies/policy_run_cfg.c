@@ -57,6 +57,7 @@ static int polrun_set_default(const policy_descr_t *pol,
     /* attr index of the sort order (e.g. last_mod, creation_time, ...) */
     cfg->lru_sort_attr = pol->default_lru_sort_attr;
     cfg->lru_sort_order = pol->default_lru_sort_order;
+    cfg->db_primary_key_cursor = false;
 
     cfg->action = pol->default_action;
     cfg->action_params.param_set = NULL;
@@ -121,6 +122,7 @@ static void policy_run_cfg_write_default(FILE *output)
     print_begin_block(output, 0, "<policy>" PARAM_SUFFIX, NULL);
     print_line(output, 1,
                "lru_sort_attr           : default_lru_sort_attr (from 'define_policy' block)");
+    print_line(output, 1, "db_primary_key_cursor   : no");
     print_line(output, 1, "schedulers              : none");
     print_line(output, 1, "max_action_count        : 0 (unlimited)");
     print_line(output, 1, "max_action_volume       : 0 (unlimited)");
@@ -152,6 +154,11 @@ static void policy_run_cfg_write_template(FILE *output)
     print_line(output, 1, "# sort order for applying the policy (overrides ");
     print_line(output, 1, "# default_lru_sort_attr from policy definition)");
     print_line(output, 1, "#lru_sort_attr = last_access ;");
+    print_line(output, 1,
+               "# Resume split requests on the ENTRIES primary key. This avoids");
+    print_line(output, 1,
+               "# rescanning earlier rows and requires lru_sort_attr = none.");
+    print_line(output, 1, "#db_primary_key_cursor = no;");
     fprintf(output, "\n");
     print_line(output, 1,
                "# maximum number of actions per policy run (default: no limit)");
@@ -707,7 +714,7 @@ static int polrun_read_config(config_file_t config, const char *policy_name,
 
     /* parameter for CheckUnknownParams() */
     static const char *allowed[] = {
-        "lru_sort_attr", "max_action_count",
+        "lru_sort_attr", "db_primary_key_cursor", "max_action_count",
         "max_action_volume", "nb_threads", "suspend_error_pct",
         "suspend_error_min", "report_interval", "action_timeout",
         "check_actions_interval", "check_actions_on_startup",
@@ -751,6 +758,8 @@ static int polrun_read_config(config_file_t config, const char *policy_name,
          &conf->queue_size, 0},
         {"db_result_size_max", PT_INT, PFLG_POSITIVE,
          &conf->db_request_limit, 0},
+        {"db_primary_key_cursor", PT_BOOL, 0,
+         &conf->db_primary_key_cursor, 0},
         {"reschedule_delay_ms", PT_INT, PFLG_POSITIVE,
          &conf->reschedule_delay_ms, 0},
         {"pre_run_command", PT_CMD, 0, &conf->pre_run_command, 0},
@@ -819,6 +828,11 @@ static int polrun_read_config(config_file_t config, const char *policy_name,
     /* if sort attr = NONE, set sort_type = NONE */
     if (conf->lru_sort_attr == LRU_ATTR_NONE)
         conf->lru_sort_order = SORT_NONE;
+    else if (conf->db_primary_key_cursor) {
+        sprintf(msg_out, "%s::db_primary_key_cursor requires "
+                "lru_sort_attr = none", block_name);
+        return EINVAL;
+    }
 
     /* 'action' overrides 'default_action' from 'define_policy' */
     rc = GetStringParam(param_block, block_name, "action",
@@ -980,6 +994,15 @@ static int policy_run_cfg_read(config_file_t config, void *module_config,
                                 &allconf->configs[i], msg_out);
         if (rc)
             return rc;
+
+        if (allconf->configs[i].db_primary_key_cursor
+            && policies.policy_list[i].manage_deleted) {
+            sprintf(msg_out,
+                    "%s" PARAM_SUFFIX "::db_primary_key_cursor is not "
+                    "supported for policies that manage deleted entries",
+                    policies.policy_list[i].name);
+            return EINVAL;
+        }
 
         rc = polrun_read_triggers(config, policies.policy_list[i].name,
                                   &allconf->configs[i], msg_out);
@@ -1238,6 +1261,10 @@ static int polrun_reload(const char *blkname, policy_run_config_t *cfg_tgt,
 
     if (cfg_tgt->lru_sort_attr != cfg_new->lru_sort_attr)
         no_param_updt_msg(blkname, "lru_sort_attr");
+
+    if (cfg_tgt->db_primary_key_cursor !=
+        cfg_new->db_primary_key_cursor)
+        no_param_updt_msg(blkname, "db_primary_key_cursor");
 
     /* dynamic parameters */
     if (cfg_tgt->max_action_nbr != cfg_new->max_action_nbr) {

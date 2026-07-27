@@ -4623,6 +4623,51 @@ function test_basic_sm
     return 0
 }
 
+function test_primary_key_cursor
+{
+    local config_file=$1
+    local nb_files=7
+
+    clean_logs
+
+    echo "1-Creating test files..."
+    for i in $(seq $nb_files); do
+        touch "$RH_ROOT/file.$i" || error "creating file.$i"
+    done
+
+    echo "2-Scanning"
+    $RH -f $RBH_CFG_DIR/$config_file --scan --once -l VERB -L rh_scan.log ||
+        error "scan error"
+    check_db_error rh_scan.log
+
+    # Keep scan md_update values older than the policy start boundary.
+    sleep 1
+
+    echo "3-Running policy with a 2-entry DB request limit"
+    $RH -f $RBH_CFG_DIR/$config_file --run=cursor_touch --once \
+        -l FULL -L rh_migr.log || error "policy run error"
+    check_db_error rh_migr.log
+
+    local actions
+    actions=$(grep -c "Executing policy action" rh_migr.log)
+    (($actions == $nb_files)) ||
+        error "$nb_files actions expected, got $actions"
+
+    local candidate_queries
+    candidate_queries=$(
+        grep -c "SELECT ENTRIES.id AS id FROM ENTRIES.*ORDER BY ENTRIES.id ASC LIMIT 2" \
+            rh_migr.log
+    )
+    ((candidate_queries == 4)) ||
+        error "4 primary-key-ordered candidate queries expected, got $candidate_queries"
+
+    grep "SELECT ENTRIES.id AS id FROM ENTRIES.*ENTRIES.id>'[^']*'.*ORDER BY ENTRIES.id ASC LIMIT 2" \
+        rh_migr.log >/dev/null ||
+        error "no continued candidate query with an exclusive id cursor"
+
+    return 0
+}
+
 function test_raw_result_count
 {
     local config_file=$1
@@ -4676,6 +4721,46 @@ function test_raw_result_count
     ((actions == nb_files - 1)) ||
         error "$((nb_files - 1)) actions expected, got $actions"
 
+    return 0
+}
+
+function test_primary_key_cursor_reject_soft_rm
+{
+    local config_file=$1
+    local invalid_config
+
+    if ((is_lhsm + is_hsmlite == 0)); then
+        echo "SOFT_RM policy test only: skipped"
+        set_skipped
+        return 1
+    fi
+
+    invalid_config=$(mktemp /tmp/rbh-pk-cursor-soft-rm.XXXXXX.conf) || {
+        error "creating temporary configuration"
+        return 1
+    }
+    cp "$RBH_CFG_DIR/$config_file" "$invalid_config" || {
+        error "copying temporary configuration"
+        rm -f "$invalid_config"
+        return 1
+    }
+
+    # The temporary file is outside cfg/, so make its local include absolute.
+    sed -i "s#%include \"common.conf\"#%include \"$(readlink -m "$RBH_CFG_DIR/common.conf")\"#" \
+        "$invalid_config"
+    sed -i "/hsm_remove_parameters[[:space:]]*{/a\\
+    lru_sort_attr = none;\\
+    db_primary_key_cursor = yes;" "$invalid_config"
+
+    if $RH --test-syntax -f "$invalid_config" >rh_syntax.log 2>&1; then
+        error "primary-key cursor unexpectedly accepted for SOFT_RM policy"
+    fi
+
+    grep -q "db_primary_key_cursor is not supported for policies that manage deleted entries" \
+        rh_syntax.log ||
+        error "expected SOFT_RM primary-key cursor rejection not reported"
+
+    rm -f "$invalid_config"
     return 0
 }
 
@@ -14191,6 +14276,8 @@ run_test 211	test_pools test_pools.conf 1 "class matching with condition on pool
 run_test 212a	link_unlink_remove_test test_rm1.conf 1 11 "deferred hsm_remove"
 run_test 212b   test_hsm_remove         test_rm1.conf 2 11 "deciding softrm for removed entries"
 run_test 212c   test_lhsm_remove        test_rm1.conf 4 11 "test archive_id parameter for lhsm_remove"
+run_test 212d   test_primary_key_cursor_reject_soft_rm test_rm1.conf \
+    "Reject primary-key cursor for SOFT_RM policies"
 run_test 213	migration_test_single test1.conf 11 6 "simple migration policy"
 run_test 214a  check_disabled  common.conf  purge      "no purge if not defined in config"
 run_test 214b  check_disabled  common.conf  migration  "no migration if not defined in config"
@@ -14246,6 +14333,8 @@ run_test 232e  test_sched_limits test_sched1.conf cmd "check cmd line vs. max_pe
 run_test 233   test_basic_sm     test_basic.conf  "Test basic status manager"
 run_test 233a  test_raw_result_count test_raw_result_count.conf \
     "Use selected row count when deciding policy end of list"
+run_test 233b  test_primary_key_cursor test_pk_cursor.conf \
+    "Resume split policy queries using the primary key"
 run_test 234   test_modeguard_sm_dir test_modeguard_dir.conf "Test modeguard status manager with directories"
 run_test 235   test_modeguard_sm_file test_modeguard_file.conf "Test modeguard status manager with files"
 run_test 236a  test_prepost_sched test_prepost_sched.conf none none \
