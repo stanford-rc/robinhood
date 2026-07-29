@@ -5,7 +5,7 @@
 AC_PREREQ(2.59)
 
 AC_INIT( [robinhood], [3.2.0], [robinhood-support@lists.sourceforge.net])
-RELEASE="srcc4"
+RELEASE="srcc5"
 
 AC_DEFINE_UNQUOTED(RELEASE, "$RELEASE", [release info])
 AC_SUBST(RELEASE)
